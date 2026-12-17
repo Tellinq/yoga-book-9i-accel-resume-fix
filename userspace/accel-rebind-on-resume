@@ -1,0 +1,15 @@
+#!/bin/bash
+# systemd-sleep hook: after resume, rebind the ISH accelerometers on the
+# Yoga Book 9i Gen 10, which otherwise stall after s2idle.
+# Install: sudo install -m755 accel-rebind-on-resume /usr/lib/systemd/system-sleep/
+[ "$1" = post ] || exit 0
+DRV=/sys/bus/platform/drivers/hid_sensor_accel_3d
+sleep 2  # let ISH finish resuming
+for dev in $DRV/HID-SENSOR-200073.*.auto; do
+    [ -e "$dev" ] || continue
+    name=$(basename "$dev")
+    echo "$name" > $DRV/unbind
+    sleep 1
+    echo "$name" > $DRV/bind
+    logger -t accel-rebind "rebound $name after resume"
+done

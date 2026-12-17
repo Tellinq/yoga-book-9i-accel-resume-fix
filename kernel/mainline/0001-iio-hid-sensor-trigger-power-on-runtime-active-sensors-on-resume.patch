@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tellinq <59412384+Tellinq@users.noreply.github.com>
+Date: Sat, 08 Nov 2026 21:13:00 -0500
+Subject: [PATCH] iio: hid-sensor-trigger: power on runtime-active sensors on resume
+
+hid_sensor_suspend() powers the sensor off (D4, no events) whenever it
+is powered on, regardless of who requested it. On system resume,
+hid_sensor_set_power_work() only powers it back on when a buffer is
+enabled (user_requested_state).
+
+Sysfs _raw reads instead rely on runtime PM: each read does
+pm_runtime_resume_and_get() followed by pm_runtime_put_autosuspend(),
+which refreshes last_busy. A reader polling faster than the 3 s
+autosuspend delay therefore keeps the device runtime active
+indefinitely. Across a system sleep the runtime PM status stays
+RPM_ACTIVE while the hardware is left in D4, so no runtime resume ever
+follows and the sensor is never powered back on. Reads keep returning
+stale values until the poller pauses for longer than the autosuspend
+delay or the driver is rebound.
+
+Seen on a Lenovo Yoga Book 9i Gen 10 (Intel ISH), where a userspace
+daemon polling in_accel_*_raw on both accelerometers sees one of them
+freeze after s2idle until HID-SENSOR-200073.x is unbound and rebound.
+
+Also power the sensor on at resume if its runtime PM status is not
+suspended. pm_runtime_status_suspended() is used rather than
+pm_runtime_suspended() so that sensors which were never used (runtime
+PM not yet enabled, status suspended) stay off. The data_ready count
+stays balanced: suspend only decrements it (and closes the device) if
+the sensor was powered on, which is exactly the runtime-active case.
+
+---
+ drivers/iio/common/hid-sensors/hid-sensor-trigger.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/iio/common/hid-sensors/hid-sensor-trigger.c b/drivers/iio/common/hid-sensors/hid-sensor-trigger.c
+index 60808e2430ca..3aef7b406bff 100644
+--- a/drivers/iio/common/hid-sensors/hid-sensor-trigger.c
++++ b/drivers/iio/common/hid-sensors/hid-sensor-trigger.c
+@@ -199,7 +199,14 @@ static void hid_sensor_set_power_work(struct work_struct *work)
+ 	if (attrb->latency_ms > 0)
+ 		hid_sensor_set_report_latency(attrb, attrb->latency_ms);
+ 
+-	if (atomic_read(&attrb->user_requested_state))
++	/*
++	 * System suspend powered the sensor off even if it was runtime active.
++	 * A sysfs reader polling faster than the autosuspend delay keeps it
++	 * runtime active across sleep, so no runtime resume will follow to
++	 * power it back on.
++	 */
++	if (atomic_read(&attrb->user_requested_state) ||
++	    !pm_runtime_status_suspended(&attrb->pdev->dev))
+ 		_hid_sensor_power_state(attrb, true);
+ }
+ 
